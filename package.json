@@ -1,0 +1,21 @@
+{
+  "name": "police-thief",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Paper Lots - Production-grade multiplayer mobile game",
+  "workspaces": [
+    "shared",
+    "game-engine",
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev:backend": "cd backend && npm run dev",
+    "dev:frontend": "cd frontend && npx expo start",
+    "build:shared": "cd shared && npm run build",
+    "build:engine": "cd game-engine && npm run build",
+    "build:backend": "cd backend && npm run build",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down"
+  }
+}
