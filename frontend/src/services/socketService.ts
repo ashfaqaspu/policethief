@@ -4,10 +4,10 @@
 // ============================================================
 
 import { io, Socket } from 'socket.io-client';
+import { Platform } from 'react-native';
 
-const SOCKET_URL = __DEV__
-  ? 'http://10.0.2.2:3000'
-  : 'https://api.paperlots.com';
+const HOST = Platform.OS === 'android' ? '10.0.2.2' : 'localhost';
+const SOCKET_URL = `http://${HOST}:3000`;
 
 let socket: Socket | null = null;
 

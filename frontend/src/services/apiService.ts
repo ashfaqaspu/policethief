@@ -1,14 +1,7 @@
-// ============================================================
-// Paper Lots — API Service
-// Handles all REST API communication with the backend
-// ============================================================
+import { Platform } from 'react-native';
 
-const API_BASE = __DEV__
-  ? 'http://10.0.2.2:3000/api'   // Android emulator
-  : 'https://api.paperlots.com/api';
-
-// For iOS simulator, use localhost
-// const API_BASE = 'http://localhost:3000/api';
+const HOST = Platform.OS === 'android' ? '10.0.2.2' : 'localhost';
+const API_BASE = `http://${HOST}:3000/api`;
 
 interface ApiResponse<T> {
   data?: T;

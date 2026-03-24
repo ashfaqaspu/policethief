@@ -214,6 +214,56 @@ export default function setupSockets(io: Server): void {
       });
 
       console.log(`Player ${playerName} joined matchmaking. Queue: ${matchmakingQueue.length}`);
+
+      if (matchmakingQueue.length >= 4) {
+        const gamePlayers = matchmakingQueue.splice(0, 4);
+        console.log(`Match found! Starting matchmaking room...`);
+        
+        const room = RoomManager.createMatchmakingRoom(gamePlayers.map(p => ({
+          socketId: p.socketId,
+          playerName: p.playerName
+        })));
+        const roomCode = room.roomCode;
+
+        const activePlayers = room.players;
+        const playerIds = activePlayers.map(p => p.id);
+        const roles = distributeFairRoles(playerIds, roomCode);
+        activePlayers.forEach((p, i) => p.role = roles[i]);
+
+        const safeRoom = RoomManager.toSafeRoom(room);
+        
+        // Matchmaking players are already in their own "private" sockets, 
+        // but we need to join them to the room channel for broadcasting.
+        gamePlayers.forEach(p => {
+          const s = io.sockets.sockets.get(p.socketId);
+          if (s) s.join(roomCode);
+        });
+
+        io.to(roomCode).emit(ServerEvent.GAME_STARTED, safeRoom);
+        
+        activePlayers.forEach(p => {
+          if (p.socketId) io.to(p.socketId).emit(ServerEvent.YOUR_ROLE, { role: p.role });
+        });
+        io.to(roomCode).emit(ServerEvent.ROLE_REVEAL, safeRoom);
+
+        // Transition to GUESS_PHASE after 6 seconds
+        setTimeout(() => {
+          const r = RoomManager.getRoom(roomCode);
+          if (r) {
+            console.log(`Transitioning room ${roomCode} to GUESS_PHASE with 20s timeout`);
+            r.state = GameState.GUESS_PHASE;
+            io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(r));
+
+            // Start 20s investigation timer
+            setTimeout(() => {
+              const rStill = RoomManager.getRoom(roomCode);
+              if (rStill && rStill.state === GameState.GUESS_PHASE) {
+                handlePoliceTimeout(roomCode);
+              }
+            }, 21000); // 21s to allow client timer to finish
+          }
+        }, 6000);
+      }
     });
 
     // ───── CANCEL MATCHMAKING ─────
@@ -309,6 +359,15 @@ export default function setupSockets(io: Server): void {
           if (p.socketId) io.to(p.socketId).emit(ServerEvent.YOUR_ROLE, { role: p.role });
         }
         io.to(roomCode).emit(ServerEvent.ROLE_REVEAL, safeRoom);
+
+        // Transition to GUESS_PHASE after 6 seconds
+        setTimeout(() => {
+          const r = RoomManager.getRoom(roomCode);
+          if (r) {
+            r.state = GameState.GUESS_PHASE;
+            io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(r));
+          }
+        }, 6000);
       } catch (err: any) {
         console.error('start_game error:', err.message);
         socket.emit(ServerEvent.ERROR_EVENT, { message: 'Failed to start game.' });
@@ -360,9 +419,28 @@ export default function setupSockets(io: Server): void {
         const safeRoom = RoomManager.toSafeRoom(room);
         io.to(roomCode).emit(ServerEvent.NEXT_ROUND, safeRoom);
         for (const p of activePlayers) {
-          if (p.socketId) io.to(p.socketId).emit(ServerEvent.YOUR_ROLE, { role: p.role });
+          io.to(roomCode).emit(ServerEvent.YOUR_ROLE, { role: p.role });
         }
         io.to(roomCode).emit(ServerEvent.ROLE_REVEAL, safeRoom);
+
+        // Transition to GUESS_PHASE after 6 seconds
+        setTimeout(() => {
+          const r = RoomManager.getRoom(roomCode);
+          if (r && (r.state === GameState.ROLE_ASSIGNMENT || r.state === GameState.ROLE_REVEAL)) {
+            console.log(`Transitioning room ${roomCode} (NextRound) to GUESS_PHASE with 20s timeout`);
+            r.state = GameState.GUESS_PHASE;
+            io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(r));
+
+            // Start 20s investigation timer
+            setTimeout(() => {
+              const rStill = RoomManager.getRoom(roomCode);
+              if (rStill && rStill.state === GameState.GUESS_PHASE) {
+                handlePoliceTimeout(roomCode);
+              }
+            }, 21000);
+          }
+        }, 6000);
+
         setTimeout(() => { delete roundLocks[roomCode]; }, 1000);
       } catch (err: any) {
         console.error('next_round error:', err.message);
@@ -391,6 +469,7 @@ export default function setupSockets(io: Server): void {
         }
 
         const { isCorrect, resultMessage } = result;
+        room.state = GameState.ROUND_RESULT; // <--- ADDED
         io.to(roomCode).emit(ServerEvent.ROUND_RESULT, {
           isCorrect,
           resultMessage,
@@ -523,4 +602,40 @@ export default function setupSockets(io: Server): void {
       }
     });
   });
+
+  /**
+   * Automatically end the round if the police fails to guess in time.
+   */
+  async function handlePoliceTimeout(roomCode: string) {
+    try {
+      const room = RoomManager.getRoom(roomCode);
+      if (!room || room.state !== GameState.GUESS_PHASE) return;
+
+      const policePlayer = room.players.find(p => p.role?.title === 'Police');
+      if (!policePlayer) return;
+
+      const playerData = toPlayerData(room);
+      const result = processTimerExpiry(playerData, policePlayer.id, room.currentRound);
+      if (!result) return;
+
+      // Apply score changes back
+      for (const pd of playerData) {
+        const roomPlayer = room.players.find(p => p.id === pd.id);
+        if (roomPlayer) roomPlayer.score = pd.score;
+      }
+
+      room.state = GameState.ROUND_RESULT;
+      io.to(roomCode).emit(ServerEvent.ROUND_RESULT, {
+        isCorrect: false,
+        resultMessage: result.resultMessage,
+        room: RoomManager.toSafeRoom(room),
+        roundHistory: result.roundHistory,
+      });
+      io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(room));
+      
+      console.log(`Room ${roomCode} timed out. State changed to ROUND_RESULT`);
+    } catch (err: any) {
+      console.error('handlePoliceTimeout error:', err.message);
+    }
+  }
 }

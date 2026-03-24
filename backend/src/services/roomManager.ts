@@ -113,6 +113,42 @@ export function createRoom(hostName: string, maxRounds: number): { room: Room; p
 }
 
 /**
+ * Create a new room from matchmaking (predefined players).
+ */
+export function createMatchmakingRoom(playersList: { socketId: string; playerName: string }[]): Room {
+  const roomCode = generateRoomCode();
+  const room: Room = {
+    id: uuidv4(),
+    roomCode,
+    hostId: '', // Matchmaking rooms have no host
+    players: playersList.map((p, i) => {
+      const playerId = uuidv4();
+      const player: Player = {
+        id: playerId,
+        name: p.playerName,
+        score: 0,
+        role: null,
+        isHost: i === 0, // First in list is host
+        isReady: true,
+        isDisconnected: false,
+        avatarIndex: Math.floor(Math.random() * 20),
+        socketId: p.socketId,
+      };
+      players.set(playerId, player);
+      return player;
+    }),
+    currentRound: 1,
+    maxRounds: 3, // Default for matchmaking
+    state: GameState.ROLE_ASSIGNMENT,
+    createdAt: new Date(),
+  };
+
+  room.hostId = room.players[0].id;
+  rooms.set(roomCode, room);
+  return room;
+}
+
+/**
  * Join an existing room.
  */
 export function joinRoom(playerName: string, roomCode: string): { room: Room; player: Player } {
