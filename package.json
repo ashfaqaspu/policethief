@@ -10,6 +10,7 @@
     "frontend"
   ],
   "scripts": {
+    "start": "npm start --workspace=backend",
     "dev:backend": "cd backend && npm run dev",
     "dev:frontend": "cd frontend && npx expo start",
     "build:shared": "cd shared && npm run build",
