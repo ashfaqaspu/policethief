@@ -4,6 +4,7 @@
 
 import dotenv from 'dotenv';
 dotenv.config();
+import path from 'path';
 
 import express from 'express';
 import http from 'http';
@@ -60,6 +61,13 @@ setInterval(() => {
 // API ROUTES
 // ──────────────────────────────────────────────────────
 app.use('/api', apiRoutes);
+
+// Serving Frontend from backend - Enable unified deployment
+const frontendPath = path.join(__dirname, '../../frontend/dist');
+app.use(express.static(frontendPath));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(frontendPath, 'index.html'));
+});
 
 // ──────────────────────────────────────────────────────
 // WEBSOCKET

@@ -8,7 +8,7 @@ import { Platform } from 'react-native';
 
 const HOST = Platform.OS === 'android' ? '10.0.2.2' : 'localhost';
 const DEV_URL = `http://${HOST}:3000`;
-const SOCKET_URL = (process.env.EXPO_PUBLIC_SOCKET_URL) || DEV_URL;
+const SOCKET_URL = process.env.EXPO_PUBLIC_SOCKET_URL || (typeof window !== 'undefined' ? window.location.origin : DEV_URL);
 
 let socket: Socket | null = null;
 
