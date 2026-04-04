@@ -7,14 +7,15 @@ import { io, Socket } from 'socket.io-client';
 import { Platform } from 'react-native';
 
 const HOST = Platform.OS === 'android' ? '10.0.2.2' : 'localhost';
-const SOCKET_URL = `http://${HOST}:3000`;
+const DEV_URL = `http://${HOST}:3000`;
+const SOCKET_URL = (process.env.EXPO_PUBLIC_SOCKET_URL) || DEV_URL;
 
 let socket: Socket | null = null;
 
 export function getSocket(): Socket {
   if (!socket) {
     socket = io(SOCKET_URL, {
-      transports: ['websocket'],
+      transports: ['polling', 'websocket'],
       autoConnect: true,
       reconnection: true,
       reconnectionAttempts: 10,

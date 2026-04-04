@@ -27,21 +27,6 @@ import * as RoomManager from '../services/roomManager';
 const disconnectTimers: Record<string, NodeJS.Timeout> = {};
 const roundLocks: Record<string, boolean> = {};
 const socketToPlayer: Record<string, { playerId: string; roomCode: string }> = {};
-const gameStateMachines: Record<string, GameStateMachine> = {};
-
-// Matchmaking queue
-const matchmakingQueue: Array<{ socketId: string; playerName: string; joinedAt: number }> = [];
-let matchmakingInterval: NodeJS.Timer | null = null;
-
-/**
- * Get or create a game state machine for a room.
- */
-function getStateMachine(roomCode: string): GameStateMachine {
-  if (!gameStateMachines[roomCode]) {
-    gameStateMachines[roomCode] = new GameStateMachine();
-  }
-  return gameStateMachines[roomCode];
-}
 
 /**
  * Convert room players to PlayerData format for the game engine.
@@ -59,219 +44,73 @@ function toPlayerData(room: ReturnType<typeof RoomManager.getRoom>): PlayerData[
 
 export default function setupSockets(io: Server): void {
   // ──────────────────────────────────────────────────────
-  // MATCHMAKING — Runs every 3 seconds
-  // ──────────────────────────────────────────────────────
-  if (!matchmakingInterval) {
-    matchmakingInterval = setInterval(async () => {
-      if (matchmakingQueue.length < MIN_PLAYERS) return;
-
-      const batchSize = Math.min(matchmakingQueue.length, MAX_PLAYERS);
-      const batch = matchmakingQueue.splice(0, batchSize);
-
-      try {
-        const hostEntry = batch[0];
-        const { room, player: hostPlayer } = RoomManager.createRoom(hostEntry.playerName, 3);
-        const roomCode = room.roomCode;
-
-        // Associate host socket
-        const hostSocket = io.sockets.sockets.get(hostEntry.socketId);
-        if (hostSocket) {
-          hostSocket.join(roomCode);
-          (hostSocket as any).playerId = hostPlayer.id;
-          (hostSocket as any).roomCode = roomCode;
-          socketToPlayer[hostEntry.socketId] = { playerId: hostPlayer.id, roomCode };
-          hostPlayer.socketId = hostEntry.socketId;
-        }
-
-        // Join remaining players
-        for (let i = 1; i < batch.length; i++) {
-          const entry = batch[i];
-          try {
-            const { player: joinedPlayer } = RoomManager.joinRoom(entry.playerName, roomCode);
-            const playerSocket = io.sockets.sockets.get(entry.socketId);
-            if (playerSocket) {
-              playerSocket.join(roomCode);
-              (playerSocket as any).playerId = joinedPlayer.id;
-              (playerSocket as any).roomCode = roomCode;
-              socketToPlayer[entry.socketId] = { playerId: joinedPlayer.id, roomCode };
-              joinedPlayer.socketId = entry.socketId;
-            }
-          } catch (e: any) {
-            console.error('Matchmaking join error:', e.message);
-            const failSocket = io.sockets.sockets.get(entry.socketId);
-            if (failSocket) failSocket.emit(ServerEvent.ERROR_EVENT, { message: 'Matchmaking failed.' });
-          }
-        }
-
-        // Notify all matched players
-        const safeRoom = RoomManager.toSafeRoom(room);
-        io.to(roomCode).emit(ServerEvent.MATCH_FOUND, safeRoom);
-
-        // Auto-start after 5 seconds
-        setTimeout(() => {
-          try {
-            const currentRoom = RoomManager.getRoom(roomCode);
-            if (!currentRoom || currentRoom.state !== GameState.WAITING_FOR_PLAYERS) return;
-            const activePlayers = RoomManager.getActivePlayers(currentRoom);
-            if (activePlayers.length < MIN_PLAYERS) return;
-
-            currentRoom.state = GameState.ROLE_ASSIGNMENT;
-            currentRoom.currentRound = 1;
-
-            const playerIds = activePlayers.map(p => p.id);
-            const roles = distributeFairRoles(playerIds, roomCode);
-            for (let i = 0; i < activePlayers.length; i++) {
-              activePlayers[i].role = roles[i];
-            }
-
-            const startRoom = RoomManager.toSafeRoom(currentRoom);
-            io.to(roomCode).emit(ServerEvent.GAME_STARTED, startRoom);
-            for (const p of activePlayers) {
-              if (p.socketId) io.to(p.socketId).emit(ServerEvent.YOUR_ROLE, { role: p.role });
-            }
-            io.to(roomCode).emit(ServerEvent.ROLE_REVEAL, startRoom);
-          } catch (e: any) {
-            console.error('Matchmaking auto-start error:', e.message);
-          }
-        }, 5000);
-      } catch (e: any) {
-        console.error('Matchmaking room creation error:', e.message);
-        matchmakingQueue.push(...batch);
-      }
-    }, 3000);
-  }
-
-  // ──────────────────────────────────────────────────────
   // CONNECTION HANDLER
   // ──────────────────────────────────────────────────────
   io.on('connection', (socket: Socket) => {
     console.log('Client connected:', socket.id);
 
-    // ───── JOIN ROOM ─────
-    socket.on(ClientEvent.JOIN_ROOM, ({ roomCode, playerId }: { roomCode: string; playerId: string }) => {
+    // ───── CREATE ROOM ─────
+    socket.on(ClientEvent.CREATE_ROOM, ({ playerName, maxRounds }: { playerName: string; maxRounds: number }) => {
+      console.log(`CREATE_ROOM requested by ${playerName} (maxRounds: ${maxRounds})`);
       try {
-        if (!roomCode || !playerId) return;
-        socket.join(roomCode);
-        (socket as any).playerId = playerId;
-        (socket as any).roomCode = roomCode;
-        socketToPlayer[socket.id] = { playerId, roomCode };
-
-        const player = RoomManager.getPlayer(playerId);
-        if (player) {
-          player.socketId = socket.id;
-        }
-
-        const room = RoomManager.getRoom(roomCode);
-        if (!room) return;
-
-        if (disconnectTimers[playerId]) {
-          clearTimeout(disconnectTimers[playerId]);
-          delete disconnectTimers[playerId];
-          RoomManager.reconnectPlayer(playerId, socket.id);
-          const safeRoom = RoomManager.toSafeRoom(room);
-          io.to(roomCode).emit(ServerEvent.PLAYER_RECONNECT, { playerId, room: safeRoom });
-          console.log(`Player ${playerId} reconnected to room ${roomCode}`);
-        } else {
-          const safeRoom = RoomManager.toSafeRoom(room);
-          io.to(roomCode).emit(ServerEvent.PLAYER_JOINED, safeRoom);
-        }
-
-        // Send role if game is in progress
-        if (room.state !== GameState.WAITING_FOR_PLAYERS && room.state !== GameState.LOBBY) {
-          if (player && player.role) {
-            socket.emit(ServerEvent.YOUR_ROLE, { role: player.role });
-          }
-        }
-      } catch (err: any) {
-        console.error('join_room error:', err.message);
-        socket.emit(ServerEvent.ERROR_EVENT, { message: 'Failed to join room.' });
-      }
-    });
-
-    // ───── PLAY ONLINE (Matchmaking) ─────
-    socket.on(ClientEvent.PLAY_ONLINE, ({ playerName }: { playerName: string }) => {
-      if (!playerName || typeof playerName !== 'string' || playerName.trim().length < 1) {
-        socket.emit(ServerEvent.ERROR_EVENT, { message: 'Invalid player name.' });
-        return;
-      }
-
-      const existing = matchmakingQueue.find(e => e.socketId === socket.id);
-      if (existing) {
-        socket.emit(ServerEvent.ERROR_EVENT, { message: 'Already in matchmaking queue.' });
-        return;
-      }
-
-      matchmakingQueue.push({
-        socketId: socket.id,
-        playerName: playerName.trim(),
-        joinedAt: Date.now(),
-      });
-
-      socket.emit(ServerEvent.MATCHMAKING_STATUS, {
-        status: 'searching',
-        position: matchmakingQueue.length,
-        message: 'Searching for players...',
-      });
-
-      console.log(`Player ${playerName} joined matchmaking. Queue: ${matchmakingQueue.length}`);
-
-      if (matchmakingQueue.length >= 4) {
-        const gamePlayers = matchmakingQueue.splice(0, 4);
-        console.log(`Match found! Starting matchmaking room...`);
-        
-        const room = RoomManager.createMatchmakingRoom(gamePlayers.map(p => ({
-          socketId: p.socketId,
-          playerName: p.playerName
-        })));
+        const { room, player } = RoomManager.createRoom(playerName, maxRounds || 3);
         const roomCode = room.roomCode;
+        console.log(`Room ${roomCode} created successfully for ${playerName}`);
 
-        const activePlayers = room.players;
-        const playerIds = activePlayers.map(p => p.id);
-        const roles = distributeFairRoles(playerIds, roomCode);
-        activePlayers.forEach((p, i) => p.role = roles[i]);
+        socket.join(roomCode);
+        (socket as any).playerId = player.id;
+        (socket as any).roomCode = roomCode;
+        socketToPlayer[socket.id] = { playerId: player.id, roomCode };
+        player.socketId = socket.id;
 
-        const safeRoom = RoomManager.toSafeRoom(room);
-        
-        // Matchmaking players are already in their own "private" sockets, 
-        // but we need to join them to the room channel for broadcasting.
-        gamePlayers.forEach(p => {
-          const s = io.sockets.sockets.get(p.socketId);
-          if (s) s.join(roomCode);
-        });
-
-        io.to(roomCode).emit(ServerEvent.GAME_STARTED, safeRoom);
-        
-        activePlayers.forEach(p => {
-          if (p.socketId) io.to(p.socketId).emit(ServerEvent.YOUR_ROLE, { role: p.role });
-        });
-        io.to(roomCode).emit(ServerEvent.ROLE_REVEAL, safeRoom);
-
-        // Transition to GUESS_PHASE after 6 seconds
-        setTimeout(() => {
-          const r = RoomManager.getRoom(roomCode);
-          if (r) {
-            console.log(`Transitioning room ${roomCode} to GUESS_PHASE with 20s timeout`);
-            r.state = GameState.GUESS_PHASE;
-            io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(r));
-
-            // Start 20s investigation timer
-            setTimeout(() => {
-              const rStill = RoomManager.getRoom(roomCode);
-              if (rStill && rStill.state === GameState.GUESS_PHASE) {
-                handlePoliceTimeout(roomCode);
-              }
-            }, 21000); // 21s to allow client timer to finish
-          }
-        }, 6000);
+        socket.emit(ServerEvent.ROOM_CREATED, { roomCode, playerId: player.id });
+        socket.emit(ServerEvent.JOIN_SUCCESS, { roomCode, playerId: player.id });
+        socket.emit(ServerEvent.PLAYER_JOINED, RoomManager.toSafeRoom(room));
+      } catch (e: any) {
+        socket.emit(ServerEvent.ERROR_EVENT, { message: e.message });
       }
     });
 
-    // ───── CANCEL MATCHMAKING ─────
-    socket.on(ClientEvent.CANCEL_MATCHMAKING, () => {
-      const idx = matchmakingQueue.findIndex(e => e.socketId === socket.id);
-      if (idx !== -1) {
-        matchmakingQueue.splice(idx, 1);
-        socket.emit(ServerEvent.MATCHMAKING_STATUS, { status: 'cancelled', message: 'Cancelled.' });
+    // ───── JOIN ROOM ─────
+    socket.on(ClientEvent.JOIN_ROOM, ({ roomCode, playerName, playerId }: { roomCode: string; playerName?: string; playerId?: string }) => {
+      console.log(`JOIN_ROOM requested for room ${roomCode} by name: ${playerName}, id: ${playerId}`);
+      try {
+        if (!roomCode) return;
+        let room = RoomManager.getRoom(roomCode);
+        let player;
+
+        if (!room) {
+          console.log(`Join failed: Room ${roomCode} not found`);
+          socket.emit(ServerEvent.ERROR_EVENT, { message: 'Room not found.' });
+          return;
+        }
+
+        if (playerId) {
+          player = RoomManager.getPlayer(playerId);
+        }
+
+        if (!player && playerName) {
+          const result = RoomManager.joinRoom(playerName, roomCode);
+          player = result.player;
+          room = result.room;
+        }
+
+        if (!player) {
+           socket.emit(ServerEvent.ERROR_EVENT, { message: 'Player not found and no nickname provided.' });
+           return;
+        }
+
+        socket.join(roomCode);
+        (socket as any).playerId = player.id;
+        (socket as any).roomCode = roomCode;
+        socketToPlayer[socket.id] = { playerId: player.id, roomCode };
+        player.socketId = socket.id;
+        console.log(`Player ${player.name} (${player.id}) joined room ${roomCode}`);
+
+        socket.emit(ServerEvent.JOIN_SUCCESS, { roomCode, playerId: player.id });
+        io.to(roomCode).emit(ServerEvent.PLAYER_JOINED, RoomManager.toSafeRoom(room));
+      } catch (e: any) {
+        socket.emit(ServerEvent.ERROR_EVENT, { message: e.message });
       }
     });
 
@@ -318,22 +157,23 @@ export default function setupSockets(io: Server): void {
     });
 
     // ───── START GAME ─────
-    socket.on(ClientEvent.START_GAME, ({ roomCode }: { roomCode: string }) => {
+    socket.on(ClientEvent.START_GAME, ({ roomCode, playerId }: { roomCode: string, playerId: string }) => {
+      console.log(`START_GAME requested for room ${roomCode} by ${playerId}`);
       try {
         const room = RoomManager.getRoom(roomCode);
         if (!room) return;
 
-        if (room.hostId !== (socket as any).playerId) {
+        if (room.hostId !== playerId) {
           socket.emit(ServerEvent.ERROR_EVENT, { message: 'Only the host can start the game.' });
           return;
         }
         const activePlayers = RoomManager.getActivePlayers(room);
-        if (activePlayers.length < MIN_PLAYERS) {
-          socket.emit(ServerEvent.ERROR_EVENT, { message: `Need at least ${MIN_PLAYERS} players.` });
+        if (activePlayers.length < 4) {
+          socket.emit(ServerEvent.ERROR_EVENT, { message: 'Need at least 4 players to start the game.' });
           return;
         }
-        if (activePlayers.length > MAX_PLAYERS) {
-          socket.emit(ServerEvent.ERROR_EVENT, { message: `Too many players (max ${MAX_PLAYERS}).` });
+        if (activePlayers.length > 10) {
+          socket.emit(ServerEvent.ERROR_EVENT, { message: 'Max 10 players allowed.' });
           return;
         }
         if (room.state !== GameState.WAITING_FOR_PLAYERS && room.state !== GameState.LOBBY) {
@@ -344,7 +184,6 @@ export default function setupSockets(io: Server): void {
         room.state = GameState.ROLE_ASSIGNMENT;
         room.currentRound = 1;
 
-        // Fair role distribution with Fisher-Yates shuffle
         const playerIds = activePlayers.map(p => p.id);
         const roles = distributeFairRoles(playerIds, roomCode);
         for (let i = 0; i < activePlayers.length; i++) {
@@ -354,18 +193,24 @@ export default function setupSockets(io: Server): void {
         const safeRoom = RoomManager.toSafeRoom(room);
         io.to(roomCode).emit(ServerEvent.GAME_STARTED, safeRoom);
 
-        // Send each player their own role privately
         for (const p of activePlayers) {
           if (p.socketId) io.to(p.socketId).emit(ServerEvent.YOUR_ROLE, { role: p.role });
         }
         io.to(roomCode).emit(ServerEvent.ROLE_REVEAL, safeRoom);
 
-        // Transition to GUESS_PHASE after 6 seconds
         setTimeout(() => {
           const r = RoomManager.getRoom(roomCode);
-          if (r) {
+          if (r && (r.state === GameState.ROLE_ASSIGNMENT || r.state === GameState.ROLE_REVEAL)) {
             r.state = GameState.GUESS_PHASE;
             io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(r));
+            
+            // 20s Investigation Timeout
+            setTimeout(() => {
+              const rStill = RoomManager.getRoom(roomCode);
+              if (rStill && rStill.state === GameState.GUESS_PHASE) {
+                handlePoliceTimeout(roomCode);
+              }
+            }, 21000);
           }
         }, 6000);
       } catch (err: any) {
@@ -375,22 +220,25 @@ export default function setupSockets(io: Server): void {
     });
 
     // ───── NEXT ROUND ─────
-    socket.on(ClientEvent.NEXT_ROUND, ({ roomCode }: { roomCode: string }) => {
+    socket.on(ClientEvent.NEXT_ROUND, ({ roomCode, playerId }: { roomCode: string, playerId: string }) => {
+      console.log(`NEXT_ROUND requested for room ${roomCode} by ${playerId} (socket: ${socket.id})`);
       try {
-        if (roundLocks[roomCode]) return;
+        if (roundLocks[roomCode]) { console.log('Round lock active'); return; }
         roundLocks[roomCode] = true;
 
         const room = RoomManager.getRoom(roomCode);
-        if (!room) { delete roundLocks[roomCode]; return; }
+        if (!room) { console.log('Room not found'); delete roundLocks[roomCode]; return; }
 
-        if (room.hostId !== (socket as any).playerId) {
+        if (room.hostId !== playerId) {
+          console.log(`Host ID mismatch: ${room.hostId} vs ${playerId}`);
           socket.emit(ServerEvent.ERROR_EVENT, { message: 'Only the host can advance rounds.' });
           delete roundLocks[roomCode];
           return;
         }
 
         const activePlayers = RoomManager.getActivePlayers(room);
-        if (activePlayers.length < MIN_PLAYERS) {
+        console.log(`Active players for next round: ${activePlayers.length}`);
+        if (activePlayers.length < 4) {
           room.state = GameState.GAME_FINISHED;
           clearRoomHistory(roomCode);
           io.to(roomCode).emit(ServerEvent.GAME_OVER, {
@@ -409,7 +257,6 @@ export default function setupSockets(io: Server): void {
         room.currentRound += 1;
         room.state = GameState.ROLE_ASSIGNMENT;
 
-        // Fair role distribution
         const playerIds = activePlayers.map(p => p.id);
         const roles = distributeFairRoles(playerIds, roomCode);
         for (let i = 0; i < activePlayers.length; i++) {
@@ -419,19 +266,16 @@ export default function setupSockets(io: Server): void {
         const safeRoom = RoomManager.toSafeRoom(room);
         io.to(roomCode).emit(ServerEvent.NEXT_ROUND, safeRoom);
         for (const p of activePlayers) {
-          io.to(roomCode).emit(ServerEvent.YOUR_ROLE, { role: p.role });
+          if (p.socketId) io.to(p.socketId).emit(ServerEvent.YOUR_ROLE, { role: p.role });
         }
         io.to(roomCode).emit(ServerEvent.ROLE_REVEAL, safeRoom);
 
-        // Transition to GUESS_PHASE after 6 seconds
         setTimeout(() => {
           const r = RoomManager.getRoom(roomCode);
           if (r && (r.state === GameState.ROLE_ASSIGNMENT || r.state === GameState.ROLE_REVEAL)) {
-            console.log(`Transitioning room ${roomCode} (NextRound) to GUESS_PHASE with 20s timeout`);
             r.state = GameState.GUESS_PHASE;
             io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(r));
 
-            // Start 20s investigation timer
             setTimeout(() => {
               const rStill = RoomManager.getRoom(roomCode);
               if (rStill && rStill.state === GameState.GUESS_PHASE) {
@@ -462,14 +306,13 @@ export default function setupSockets(io: Server): void {
         const result = processPoliceGuess(playerData, guessedPlayerId, policePlayerId, room.currentRound);
         if (!result) { delete roundLocks[`guess_${roomCode}`]; return; }
 
-        // Apply score changes back to room players
         for (const pd of playerData) {
           const roomPlayer = room.players.find(p => p.id === pd.id);
           if (roomPlayer) roomPlayer.score = pd.score;
         }
 
         const { isCorrect, resultMessage } = result;
-        room.state = GameState.ROUND_RESULT; // <--- ADDED
+        room.state = GameState.ROUND_RESULT;
         io.to(roomCode).emit(ServerEvent.ROUND_RESULT, {
           isCorrect,
           resultMessage,
@@ -497,64 +340,13 @@ export default function setupSockets(io: Server): void {
       }
     });
 
-    // ───── TIMER EXPIRED ─────
-    socket.on(ClientEvent.TIMER_EXPIRED, ({ roomCode, policePlayerId }: any) => {
-      try {
-        if (roundLocks[`guess_${roomCode}`]) return;
-        roundLocks[`guess_${roomCode}`] = true;
-
-        const room = RoomManager.getRoom(roomCode);
-        if (!room) { delete roundLocks[`guess_${roomCode}`]; return; }
-
-        const playerData = toPlayerData(room);
-        const result = processTimerExpiry(playerData, policePlayerId, room.currentRound);
-        if (!result) { delete roundLocks[`guess_${roomCode}`]; return; }
-
-        // Apply score changes
-        for (const pd of playerData) {
-          const roomPlayer = room.players.find(p => p.id === pd.id);
-          if (roomPlayer) roomPlayer.score = pd.score;
-        }
-
-        io.to(roomCode).emit(ServerEvent.ROUND_RESULT, {
-          isCorrect: false,
-          resultMessage: result.resultMessage,
-          room: RoomManager.toSafeRoom(room),
-          roundHistory: result.roundHistory,
-        });
-
-        io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(room));
-
-        if (room.currentRound >= room.maxRounds) {
-          room.state = GameState.GAME_FINISHED;
-          clearRoomHistory(roomCode);
-          const finalResult = calculateFinalResults(playerData);
-          io.to(roomCode).emit(ServerEvent.GAME_OVER, {
-            room: RoomManager.toSafeRoom(room),
-            winner: finalResult.winner,
-            scores: finalResult.scores,
-          });
-        }
-
-        setTimeout(() => { delete roundLocks[`guess_${roomCode}`]; }, 1000);
-      } catch (err: any) {
-        console.error('timer_expired error:', err.message);
-        delete roundLocks[`guess_${roomCode}`];
-      }
-    });
-
     // ───── DISCONNECT ─────
     socket.on('disconnect', () => {
-      // Remove from matchmaking queue
-      const qIdx = matchmakingQueue.findIndex(e => e.socketId === socket.id);
-      if (qIdx !== -1) matchmakingQueue.splice(qIdx, 1);
-
       const mapping = socketToPlayer[socket.id];
       if (!mapping) return;
 
       const { playerId, roomCode } = mapping;
       delete socketToPlayer[socket.id];
-      console.log(`Client disconnected: ${socket.id}, Player: ${playerId}`);
 
       try {
         RoomManager.disconnectPlayer(playerId);
@@ -606,7 +398,7 @@ export default function setupSockets(io: Server): void {
   /**
    * Automatically end the round if the police fails to guess in time.
    */
-  async function handlePoliceTimeout(roomCode: string) {
+  function handlePoliceTimeout(roomCode: string) {
     try {
       const room = RoomManager.getRoom(roomCode);
       if (!room || room.state !== GameState.GUESS_PHASE) return;
@@ -618,7 +410,6 @@ export default function setupSockets(io: Server): void {
       const result = processTimerExpiry(playerData, policePlayer.id, room.currentRound);
       if (!result) return;
 
-      // Apply score changes back
       for (const pd of playerData) {
         const roomPlayer = room.players.find(p => p.id === pd.id);
         if (roomPlayer) roomPlayer.score = pd.score;
@@ -632,8 +423,6 @@ export default function setupSockets(io: Server): void {
         roundHistory: result.roundHistory,
       });
       io.to(roomCode).emit(ServerEvent.SCORE_UPDATE, RoomManager.toSafeRoom(room));
-      
-      console.log(`Room ${roomCode} timed out. State changed to ROUND_RESULT`);
     } catch (err: any) {
       console.error('handlePoliceTimeout error:', err.message);
     }

@@ -198,9 +198,8 @@ export interface LeaderboardEntry {
 // SOCKET EVENTS — Client → Server
 // ──────────────────────────────────────────────────────
 export enum ClientEvent {
+  CREATE_ROOM = 'create_room',
   JOIN_ROOM = 'join_room',
-  PLAY_ONLINE = 'play_online',
-  CANCEL_MATCHMAKING = 'cancel_matchmaking',
   PLAYER_READY = 'player_ready',
   REMOVE_PLAYER = 'remove_player',
   CHANGE_ROUNDS = 'change_rounds',
@@ -219,8 +218,8 @@ export enum ServerEvent {
   PLAYER_DISCONNECT = 'player_disconnect',
   PLAYER_RECONNECT = 'player_reconnect',
   PLAYER_REMOVED = 'player_removed',
-  MATCH_FOUND = 'match_found',
-  MATCHMAKING_STATUS = 'matchmaking_status',
+  ROOM_CREATED = 'room_created',
+  JOIN_SUCCESS = 'join_success',
   ROUNDS_CHANGED = 'rounds_changed',
   GAME_STARTED = 'game_started',
   YOUR_ROLE = 'your_role',

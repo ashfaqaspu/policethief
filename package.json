@@ -15,6 +15,8 @@
     "build:shared": "cd shared && npm run build",
     "build:engine": "cd game-engine && npm run build",
     "build:backend": "cd backend && npm run build",
+    "build:all": "npm run build:shared && npm run build:engine && npm run build:backend && npm run export:web",
+    "export:web": "cd frontend && npx expo export --platform web",
     "docker:up": "docker-compose up -d",
     "docker:down": "docker-compose down"
   }

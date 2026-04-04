@@ -98,7 +98,7 @@ function offlineReducer(state: OfflineState, action: any): OfflineState {
       const shuffled = [...roles].sort(() => Math.random() - 0.5);
       return {
         ...state,
-        players: initPlayers.map((p, i) => ({ ...p, role: shuffled[i], lastGain: 0 })),
+        players: initPlayers.map((p: any, i: number) => ({ ...p, role: shuffled[i], lastGain: 0 })),
         maxRounds: action.rounds,
         phase: 'reveal',
         currentRound: 1,
@@ -135,7 +135,7 @@ function offlineReducer(state: OfflineState, action: any): OfflineState {
       return {
         ...state,
         currentRound: state.currentRound + 1,
-        players: state.players.map((p, i) => ({ ...p, role: shuffled[i], lastGain: 0 })),
+        players: state.players.map((p: any, i: number) => ({ ...p, role: shuffled[i], lastGain: 0 })),
         phase: 'reveal',
         currentPlayerIndex: 0,
         policeIndex: shuffled.findIndex(r => r.title === 'Police'),
@@ -150,30 +150,52 @@ function offlineReducer(state: OfflineState, action: any): OfflineState {
 // ── Components ──
 
 const WelcomeScreen = ({ onOffline }: any) => {
-  const { playOnline, joinRoom, matchmakingStatus } = useGame();
+  const { createRoom, joinRoom } = useGame();
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
-
-  if (matchmakingStatus === 'searching') {
-    return (
-      <View style={styles.pContainer}>
-        <Text style={styles.heroTitle}>SEARCHING...</Text>
-        <GoldButton title="CANCEL" onPress={() => window.location.reload()} style={{ marginTop: 20 }} />
-      </View>
-    );
-  }
 
   return (
     <ScrollView contentContainerStyle={styles.scrollContainer}>
       <Text style={styles.heroTitle}>POLICE<Text style={{ color: COLORS.primary }}>THIEF</Text></Text>
-      <Text style={styles.heroSub}>Board Game Experience</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
+        <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: useGame()?.connected ? '#4CAF50' : '#F44336', marginRight: 8 }} />
+        <Text style={styles.heroSub}>{useGame()?.connected ? 'Connected' : 'Connecting to Server...'}</Text>
+      </View>
+      
       <GlassCard style={styles.entrySection}>
-        <TextInput style={styles.mainInput} placeholder="NICKNAME" placeholderTextColor="rgba(255,255,255,0.2)" value={name} onChangeText={setName} />
-        <GoldButton title="PLAY ONLINE" onPress={() => name ? playOnline(name) : Alert.alert('Error', 'Name required')} />
+        <Text style={styles.sectionTitle}>NICKNAME</Text>
+        <TextInput 
+          style={styles.mainInput} 
+          placeholder="ENTER YOUR NAME" 
+          placeholderTextColor="rgba(255,255,255,0.2)" 
+          value={name} 
+          onChangeText={setName} 
+        />
+        
         <View style={styles.miniDivider} />
-        <TextInput style={styles.mainInput} placeholder="ROOM CODE" placeholderTextColor="rgba(255,255,255,0.2)" value={code} onChangeText={setCode} />
-        <GoldButton title="JOIN PRIVATE ROOM" variant="secondary" onPress={() => (name && code) ? joinRoom(name, code) : Alert.alert('Error', 'Name/Code required')} />
+        
+        <GoldButton 
+          title="CREATE PRIVATE ROOM" 
+          onPress={() => name ? createRoom(name) : Alert.alert('Error', 'Name required')} 
+        />
+        
+        <View style={{ height: 20 }} />
+        
+        <TextInput 
+          style={styles.mainInput} 
+          placeholder="ROOM CODE" 
+          placeholderTextColor="rgba(255,255,255,0.2)" 
+          value={code} 
+          onChangeText={v => setCode(v.toUpperCase())} 
+          autoCapitalize="characters"
+        />
+        <GoldButton 
+          title="JOIN ROOM" 
+          variant="secondary" 
+          onPress={() => (name && code) ? joinRoom(name, code) : Alert.alert('Error', 'Name and Room Code required')} 
+        />
       </GlassCard>
+
       <TouchableOpacity style={styles.offlineEntry} onPress={onOffline}>
         <Text style={styles.offlineText}>OR PLAY OFFLINE (PASS & PLAY) →</Text>
       </TouchableOpacity>
@@ -189,12 +211,12 @@ const SetupScreen = ({ onStart, onBack }: any) => {
   return (
     <ScrollView contentContainerStyle={styles.scrollContainer}>
       <TouchableOpacity onPress={onBack}><Text style={{ color: COLORS.primary, marginBottom: 20 }}>← BACK</Text></TouchableOpacity>
-      <Text style={styles.sectionTitle}>PLAYERS (4-8)</Text>
-      <View style={styles.optionRow}>{[4, 5, 6, 7, 8].map(n => (
-        <TouchableOpacity key={n} onPress={() => { setCount(n); setNames(Array.from({ length: n }, (_, i) => names[i] || `Player ${i + 1}`)); }} style={[styles.optionBtn, count === n && styles.optionActive]}><Text style={[styles.optionText, count === n && styles.optionTextActive]}>{n}</Text></TouchableOpacity>
+      <Text style={styles.sectionTitle}>PLAYERS (4-10)</Text>
+      <View style={styles.optionRow}>{[4, 5, 6, 7, 8, 9, 10].map((n: number) => (
+        <TouchableOpacity key={n} onPress={() => { setCount(n); setNames(Array.from({ length: n }, (_, i: number) => names[i] || `Player ${i + 1}`)); }} style={[styles.optionBtn, count === n && styles.optionActive]}><Text style={[styles.optionText, count === n && styles.optionTextActive]}>{n}</Text></TouchableOpacity>
       ))}</View>
       <Text style={styles.sectionTitle}>ROUNDS</Text>
-      <View style={styles.optionRow}>{[3, 6, 9, 12].map(r => (
+      <View style={styles.optionRow}>{[3, 6, 9, 12].map((r: number) => (
         <TouchableOpacity key={r} onPress={() => setRounds(r)} style={[styles.optionBtn, rounds === r && styles.optionActive]}><Text style={[styles.optionText, rounds === r && styles.optionTextActive]}>{r}</Text></TouchableOpacity>
       ))}</View>
       {names.map((n, i) => <TextInput key={i} style={styles.nameInput} value={n} onChangeText={v => { const x = [...names]; x[i] = v; setNames(x); }} />)}
@@ -210,7 +232,7 @@ const LobbyScreen = () => {
     <View style={styles.pContainer}>
       <Text style={styles.roundLabel}>ROOM ID: {room.roomCode}</Text>
       <ScrollView style={{ width: '100%', marginVertical: 30 }}>
-        {room.players.map(p => <View key={p.id} style={styles.rankRow}><Text style={styles.rankName}>{p.name} {p.id === playerId ? '(YOU)' : ''}</Text></View>)}
+        {room.players.map((p: any) => <View key={p.id} style={styles.rankRow}><Text style={styles.rankName}>{p.name} {p.id === playerId ? '(YOU)' : ''}</Text></View>)}
       </ScrollView>
       {isHost ? <GoldButton title="START MATCH" disabled={room.players.length < 4} onPress={startGame} /> : <Text style={styles.heroSub}>Waiting for host...</Text>}
     </View>
@@ -305,9 +327,9 @@ const GameScreen = ({ isOnline = false, offlineState, dispatch }: any) => {
       <View style={styles.pContainer}>
         <Text style={styles.heroTitle}>{isGameOver ? 'GAME OVER!' : 'ROUND OVER!'}</Text>
         <ScrollView style={{ width: '100%', marginVertical: 20 }}>
-          {room.players.sort((a:any,b:any)=>b.score - a.score).map((p: any, i: number) => (
+          {room.players.sort((a:any, b:any) => b.score - a.score).map((p: any, i: number) => (
             <View key={p.id} style={styles.rankRow}>
-              <Text style={styles.rankName}>{i+1}. {p.name} {p.role?.title ? `(${p.role.title})` : ''}</Text>
+              <Text style={styles.rankName}>{i+1}. {p.name} {p.id === playerId ? '(YOU)' : ''} {p.role?.title ? `(${p.role.title})` : ''}</Text>
               <Text style={styles.rankScore}>{p.score}</Text>
             </View>
           ))}
