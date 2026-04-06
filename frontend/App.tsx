@@ -49,7 +49,7 @@ const GoldButton = ({ title, onPress, disabled = false, style, icon, variant = '
         activeOpacity={0.8}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
-        style={[styles.goldButton, variant === 'secondary' && styles.goldButtonSec, disabled && { opacity: 0.5 }]}
+        style={[styles.goldButton, variant === 'secondary' && styles.goldButtonSec, variant === 'ghost' && styles.goldButtonGhost, disabled && { opacity: 0.5 }]}
         onPress={onPress}
         disabled={disabled}
       >
@@ -196,9 +196,14 @@ const WelcomeScreen = ({ onOffline }: any) => {
         />
       </GlassCard>
 
-      <TouchableOpacity style={styles.offlineEntry} onPress={onOffline}>
-        <Text style={styles.offlineText}>OR PLAY OFFLINE (PASS & PLAY) →</Text>
-      </TouchableOpacity>
+      <View style={{ height: 20 }} />
+      <GoldButton 
+        title="PLAY OFFLINE (PASS & PLAY)" 
+        variant="ghost" 
+        onPress={onOffline} 
+        style={{ width: '100%' }}
+        icon="→"
+      />
     </ScrollView>
   );
 };
@@ -379,6 +384,7 @@ const styles = StyleSheet.create({
   offlineText: { color: COLORS.primary, fontWeight: '800', textAlign: 'center' },
   goldButton: { backgroundColor: COLORS.primary, paddingHorizontal: 40, paddingVertical: 18, borderRadius: 20, alignItems: 'center' },
   goldButtonSec: { backgroundColor: 'transparent', borderWidth: 2, borderColor: COLORS.primary },
+  goldButtonGhost: { backgroundColor: 'rgba(99, 102, 241, 0.1)', borderWidth: 1, borderColor: 'rgba(99, 102, 241, 0.3)' },
   goldButtonText: { color: COLORS.white, fontWeight: '900', fontSize: 16 },
   glassCard: { backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: 10 },
   sectionTitle: { color: 'rgba(255,255,255,0.4)', fontSize: 12, fontWeight: '800', marginBottom: 10 },
